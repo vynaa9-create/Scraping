@@ -1,17 +1,23 @@
 /**
- * 【 SparkPix Free HD Upscale 】
+ * 【 SparkPix Free HD Upscale v2 】
  * Creator  : rhmt
  * Base     : https://sparkpix(.)ai/
- * Category : Upscaler
- * Desc     : Free HD image upscaler 4K/6K/8K + optional face enhancement
+ * Category : AI Tools / Upscaler / Scraper
+ * Desc     : Upload image ke SparkPix via signed URL lalu proses upscale 4K/6K/8K
  * Channel  : https://whatsapp.com/channel/0029VbBjyjlJ93wa6hwSWa0p
- * Note : atur sendiri
+ * Note : Flow confirmed:
+ *        1) /api/upload-url
+ *        2) PUT ke uploadUrl
+ *        3) /api/free-hd-upscale dengan JSON
  */
+
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
 
-const API = "https://sparkpix.ai/api/free-hd-upscale";
-const REFERER = "https://sparkpix.ai/aitools/free-hd-upscaler";
+const BASE = "https://sparkpix.ai";
+const API_UPLOAD_URL = `${BASE}/api/upload-url`;
+const API_UPSCALE = `${BASE}/api/free-hd-upscale`;
+const API_DOWNLOAD = `${BASE}/api/download-image`;
 
 const DEFAULT_IMAGE =
   "https://images.unsplash.com/photo-1503023345310-bd7c1de61c7d?w=900&q=90";
@@ -25,6 +31,8 @@ function mimeFromPath(filePath = "") {
   if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
   if (ext === ".png") return "image/png";
   if (ext === ".webp") return "image/webp";
+  if (ext === ".avif") return "image/avif";
+  if (ext === ".gif") return "image/gif";
 
   return "image/jpeg";
 }
@@ -33,26 +41,30 @@ function parseQuality(input = "4k") {
   const raw = String(input).toLowerCase().replace(/\s+/g, "");
 
   if (["8k", "4", "4x"].includes(raw)) {
-    return { quality: "8K", scale: "4" };
+    return { quality: "8K", scale: 4 };
   }
 
   if (["6k", "3", "3x"].includes(raw)) {
-    return { quality: "6K", scale: "3" };
+    return { quality: "6K", scale: 3 };
   }
 
-  return { quality: "4K", scale: "2" };
+  return { quality: "4K", scale: 2 };
 }
 
 function parseBool(value) {
   const raw = String(value ?? "false").toLowerCase();
-  return ["true", "1", "yes", "on", "--face"].includes(raw);
+  return ["true", "1", "yes", "on"].includes(raw);
 }
 
-async function inputToFile(input, options = {}) {
+function downloadUrl(resultUrl) {
+  return `${API_DOWNLOAD}?url=${encodeURIComponent(resultUrl)}`;
+}
+
+async function inputToBuffer(input, options = {}) {
   if (/^https?:\/\//i.test(input)) {
     const res = await fetch(input, {
       headers: {
-        accept: "image/*,/**;q=0.8",
+        accept: "image/*,*/*;q=0.8",
         "user-agent": UA
       }
     });
@@ -65,7 +77,7 @@ async function inputToFile(input, options = {}) {
     const mime = res.headers.get("content-type") || "image/jpeg";
 
     return {
-      blob: new Blob([arr], { type: mime }),
+      buffer: Buffer.from(arr),
       filename: options.fileName || "image.jpg",
       mime,
       size: arr.byteLength,
@@ -77,7 +89,7 @@ async function inputToFile(input, options = {}) {
   const mime = options.mimeType || mimeFromPath(input);
 
   return {
-    blob: new Blob([buffer], { type: mime }),
+    buffer,
     filename: options.fileName || basename(input),
     mime,
     size: buffer.length,
@@ -85,7 +97,104 @@ async function inputToFile(input, options = {}) {
   };
 }
 
-async function downloadResult(url, output = "sparkpix-output.png") {
+async function getUploadUrl(file) {
+  const res = await fetch(API_UPLOAD_URL, {
+    method: "POST",
+    headers: {
+      accept: "*/*",
+      "content-type": "application/json",
+      origin: BASE,
+      referer: `${BASE}/aitools/free-hd-upscaler`,
+      "user-agent": UA
+    },
+    body: JSON.stringify({
+      contentType: file.mime,
+      size: file.size,
+      fileName: file.filename
+    })
+  });
+
+  const json = await res.json().catch(() => null);
+
+  if (!res.ok || !json?.success || !json?.uploadUrl || !json?.publicUrl) {
+    throw new Error(JSON.stringify({
+      step: "get_upload_url",
+      status_code: res.status,
+      response: json
+    }));
+  }
+
+  return json;
+}
+
+async function putToSignedUrl(uploadUrl, file) {
+  const res = await fetch(uploadUrl, {
+    method: "PUT",
+    headers: {
+      "content-type": file.mime,
+      "content-length": String(file.size)
+    },
+    body: file.buffer
+  });
+
+  const text = await res.text().catch(() => "");
+
+  if (!res.ok) {
+    throw new Error(JSON.stringify({
+      step: "put_signed_url",
+      status_code: res.status,
+      response: text.slice(0, 500)
+    }));
+  }
+
+  return {
+    status: true,
+    status_code: res.status
+  };
+}
+
+async function processUpscale(imageUrl, options = {}) {
+  const { quality, scale } = parseQuality(options.quality || options.resolution || "4k");
+  const faceEnhance = parseBool(options.faceEnhance);
+
+  const started = Date.now();
+
+  const res = await fetch(API_UPSCALE, {
+    method: "POST",
+    headers: {
+      accept: "*/*",
+      "content-type": "application/json",
+      origin: BASE,
+      referer: `${BASE}/aitools/free-hd-upscaler`,
+      "user-agent": UA
+    },
+    body: JSON.stringify({
+      imageUrl,
+      scale,
+      face_enhance: faceEnhance
+    })
+  });
+
+  const json = await res.json().catch(() => null);
+
+  if (!res.ok || !json?.success || !json?.resultUrl) {
+    throw new Error(JSON.stringify({
+      step: "process_upscale",
+      status_code: res.status,
+      response: json
+    }));
+  }
+
+  return {
+    quality,
+    scale,
+    faceEnhance,
+    resultUrl: json.resultUrl,
+    processingTime: json.processingTime ?? Date.now() - started
+  };
+}
+
+async function saveResult(url, output = "sparkpix-output.png") {
   const res = await fetch(url, {
     headers: {
       "user-agent": UA
@@ -105,86 +214,61 @@ async function downloadResult(url, output = "sparkpix-output.png") {
   };
 }
 
-export function sparkpixDownloadUrl(resultUrl) {
-  return `https://sparkpix.ai/api/download-image?url=${encodeURIComponent(resultUrl)}`;
-}
-
 export async function sparkpixHdUpscale(input = DEFAULT_IMAGE, options = {}) {
-  const { quality, scale } = parseQuality(options.quality || options.resolution || "4k");
-  const faceEnhance = parseBool(options.faceEnhance);
+  const file = await inputToBuffer(input, options);
 
-  const image = await inputToFile(input, options);
+  const upload = await getUploadUrl(file);
+  await putToSignedUrl(upload.uploadUrl, file);
 
-  const form = new FormData();
-  form.append("file", image.blob, image.filename);
-  form.append("scale", scale);
-  form.append("face_enhance", String(faceEnhance));
-
-  const started = Date.now();
-
-  const res = await fetch(API, {
-    method: "POST",
-    headers: {
-      accept: "*/*",
-      origin: "https://sparkpix.ai",
-      referer: REFERER,
-      "user-agent": UA
-    },
-    body: form
-  });
-
-  const text = await res.text();
-
-  let json;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    json = null;
-  }
-
-  if (!res.ok || !json?.success || !json?.resultUrl) {
-    throw new Error(JSON.stringify({
-      status_code: res.status,
-      response: json || text.slice(0, 500)
-    }));
-  }
+  const processed = await processUpscale(upload.publicUrl, options);
 
   const output = {
     status: true,
-    code: res.status,
+    code: 200,
     service: "sparkpix-free-hd-upscale",
-    endpoint: API,
+    flow: "upload-url -> put -> free-hd-upscale",
     input: {
-      source: image.source,
-      filename: image.filename,
-      mime: image.mime,
-      size: image.size
+      source: file.source,
+      filename: file.filename,
+      mime: file.mime,
+      size: file.size
+    },
+    upload: {
+      public_url: upload.publicUrl,
+      key: upload.key || null,
+      content_type: upload.contentType || file.mime
     },
     options: {
-      quality,
-      scale,
-      face_enhance: faceEnhance
+      quality: processed.quality,
+      scale: processed.scale,
+      face_enhance: processed.faceEnhance
     },
-    result_url: json.resultUrl,
-    download_url: sparkpixDownloadUrl(json.resultUrl),
-    processing_time: json.processingTime ?? Date.now() - started
+    result_url: processed.resultUrl,
+    download_url: downloadUrl(processed.resultUrl),
+    processing_time: processed.processingTime
   };
 
   if (options.save) {
-    output.saved = await downloadResult(
-      json.resultUrl,
-      typeof options.save === "string" ? options.save : `sparkpix-${quality.toLowerCase()}.png`
+    output.saved = await saveResult(
+      processed.resultUrl,
+      typeof options.save === "string"
+        ? options.save
+        : `sparkpix-${processed.quality.toLowerCase()}.png`
     );
   }
 
   return output;
 }
 
+export function sparkpixDownloadUrl(resultUrl) {
+  return downloadUrl(resultUrl);
+}
+
 export default sparkpixHdUpscale;
 
 function parseArgs(argv) {
   const input = argv[2] || process.env.IMAGE_URL || DEFAULT_IMAGE;
-  const quality = argv[3] || process.env.QUALITY || process.env.RESOLUTION || "4k";
+  const quality = argv[3] || process.env.QUALITY || "4k";
 
   return {
     input,
@@ -216,4 +300,4 @@ async function main() {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   main();
-}
+  }
